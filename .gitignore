@@ -1,0 +1,59 @@
+# Research clones
+research/
+
+# Binary build artifacts
+bdu
+blud
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+*.bin
+*.class
+*.jar
+*.pyc
+*.pyo
+*.wasm
+*.tgz
+*.tar.gz
+*.zip
+*.gz
+
+# Build / dependency output
+build/
+dist/
+out/
+target/
+node_modules/
+vendor/
+*.dSYM/
+coverage/
+*.log
+*.tmp
+*.swp
+bdu
+
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+
+# Environment / secrets
+.env
+.env.*
+*.pem
+*.key
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace

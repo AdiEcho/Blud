@@ -1,0 +1,41 @@
+namespace bdu
+
+@derive(std.Json)
+priv struct Record {
+    path: str,
+    bytes: u64,
+    blocks: u64,
+    depth: u64,
+    directory: bool,
+}
+
+priv fn units(size: u64, unit: u64) -> u64 { if size == 0 { 0 } else { size / unit + if size % unit == 0 { 0 } else { 1 } } }
+priv fn visible(depth: u64, max_depth: u64, directory: bool, all: bool) -> bool { depth <= max_depth && (all || directory) }
+
+priv fn push_line(mut output: std.bytes.Bytes, path: str, size: u64, depth: u64, directory: bool, options: Options) {
+    if options.json {
+        output.push_str(std.json.encode(Record {
+            path: path.clone(),
+            bytes: size,
+            blocks: units(size, options.unit),
+            depth,
+            directory,
+        }))
+        output.push_byte(if options.null { '\0' } else { '\n' })
+    } else if options.human {
+        let base = if options.si { 1000u64 } else { 1024u64 }
+        if size < base { output.push_u64(size); output.push_byte('B') }
+        else if size < base * base { output.push_u64(size / base); output.push_byte('K') }
+        else if size < base * base * base { output.push_u64(size / (base * base)); output.push_byte('M') }
+        else if size < base * base * base * base { output.push_u64(size / (base * base * base)); output.push_byte('G') }
+        else { output.push_u64(size / (base * base * base * base)); output.push_byte('T') }
+        output.push_byte('\t')
+        output.push_str(path)
+        output.push_byte(if options.null { '\0' } else { '\n' })
+    } else {
+        output.push_u64(units(size, options.unit))
+        output.push_byte('\t')
+        output.push_str(path)
+        output.push_byte(if options.null { '\0' } else { '\n' })
+    }
+}

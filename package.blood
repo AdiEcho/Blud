@@ -1,0 +1,6 @@
+Package {
+    name: "bdu"
+    src: "src"
+    entry: "bdu.main"
+    ffi: .Some { value: Ffi { symbols: ["lstat"] } }
+}

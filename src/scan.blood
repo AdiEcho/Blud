@@ -1,0 +1,130 @@
+namespace bdu
+
+priv struct Entry {
+    path: str,
+    parent: u64,
+    depth: u64,
+    size: u64,
+    directory: bool,
+    included: bool,
+}
+
+priv fn inspect(entry: std.fs_ops.WalkEntry) -> (bool, u64, u64, u64, u64, u64, u64) needs { std.os.Libc } {
+    let raw: Option<std.sys.CStat> = try { .Some(std.os.lstat(entry.path)?) } catch { std.os.Errno { .. } => .None }
+    let .Some(stat_raw) = raw else { return (false, 0, 0, 0, 0, 0, 0) }
+    let stat = std.sys.stat_meta(stat_raw)
+    let count = std.sys.stat_blocks(stat_raw)
+    let allocated = if count <= 0 { 0 } else { count.to_u64() * 512 }
+    (true, allocated, stat.len, stat.dev, stat.inode_hi, stat.inode, stat.nlink)
+}
+
+priv fn measured(info: (bool, u64, u64, u64, u64, u64, u64), apparent: bool) -> u64 { if apparent { info.2 } else { info.1 } }
+
+priv fn build_entries(root: str, options: Options, mut output: std.bytes.Bytes) -> Option<(Vec<Entry>, Vec<u64>, u64, bool)>
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+{
+    let root_cstat: Option<std.sys.CStat> = try { .Some(std.os.lstat(root)?) } catch { std.os.Errno { .. } => .None }
+    let .Some(root_raw) = root_cstat else { std.sys.Stdio.eprintln("bdu: cannot stat '$root'"); return .None }
+    let root_cmeta = std.sys.stat_meta(root_raw)
+    let root_stat = root_cmeta
+    let root_blocks = std.sys.stat_blocks(root_raw)
+    let root_allocated = if root_blocks <= 0 { 0 } else { root_blocks.to_u64() * 512 }
+    let root_size = if options.apparent { root_cmeta.len } else { root_allocated }
+    if root_stat.kind is .File || root_stat.kind is .Other || root_stat.kind is .Symlink {
+        let entries: Vec<Entry> = [Entry { path: root.clone(), parent: 0, depth: 0, size: root_size, directory: false, included: true }]
+        let subtree: Vec<u64> = [root_size]
+        if !options.summary { push_line(mut output, root, root_size, 0, false, options) }
+        return .Some((entries, subtree, root_size, false))
+    }
+    let walk = std.fs_ops.walk_dir_report(root) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bdu: cannot scan '$root'"); return .None } }
+    if options.summary || options.depth == 0 {
+        let metadata = std.tasks.par_map(walk.entries, inspect)
+        let failed = walk.skipped.len() > 0
+        for index in 0..walk.skipped.len() {
+            std.sys.Stdio.eprintln("bdu: cannot scan '${walk.skipped[index]}'")
+        }
+        let paths_seen = Set.new<str>()
+        let directories = Map.new<str, bool>()
+        if options.one_file_system { directories.insert(root.clone(), true) }
+        let total = root_size
+        for index in 0..walk.entries.len() {
+            let walked = walk.entries[index]
+            let parent_included = if options.one_file_system {
+                let parent_path = std.path.parent(walked.path) ?? root
+                directories.lookup(parent_path) ?? false
+            } else { true }
+            let info = metadata[index]
+            if !info.0 {
+                failed = true
+                std.sys.Stdio.eprintln("bdu: cannot stat '${walked.path}'")
+                if walked.is_dir && options.one_file_system { directories.insert(walked.path.clone(), false) }
+                continue
+            }
+            let include_entry = parent_included && (!options.one_file_system || info.3 == root_cmeta.dev)
+            if walked.is_dir && options.one_file_system { directories.insert(walked.path.clone(), include_entry) }
+            if !include_entry { continue }
+            let size = measured(info, options.apparent)
+            let unique_size = size
+            if !walked.is_dir && info.6 > 1 {
+                let identity = "${info.3}:${info.4}:${info.5}"
+                if paths_seen.contains(identity.clone()) { unique_size = 0 } else { paths_seen.insert(identity) }
+            }
+            total += unique_size
+        }
+        let entries: Vec<Entry> = [Entry { path: root.clone(), parent: 0, depth: 0, size: total, directory: true, included: true }]
+        let subtree: Vec<u64> = [total]
+        if !options.summary { push_line(mut output, root, total, 0, true, options) }
+        return .Some((entries, subtree, total, failed))
+    }
+    let entries = Vec.with_capacity(walk.entries.len() + 1)
+    let path_indices = Map.new<str, u64>()
+    let paths_seen = Set.new<str>()
+    entries.push(Entry { path: root.clone(), parent: 0, depth: 0, size: root_size, directory: root_stat.kind is .Dir, included: true })
+    path_indices.insert(root.clone(), 0)
+    let metadata = std.tasks.par_map(walk.entries, inspect)
+    let failed = walk.skipped.len() > 0
+    for index in 0..walk.skipped.len() {
+        std.sys.Stdio.eprintln("bdu: cannot scan '${walk.skipped[index]}'")
+    }
+    for index in 0..walk.entries.len() {
+        let walked = walk.entries[index]
+        let parent_path = std.path.parent(walked.path) ?? root
+        let parent_index = path_indices.lookup(parent_path) ?? 0
+        let parent_included = entries[parent_index].included
+        let info = metadata[index]
+        if !info.0 {
+            failed = true
+            std.sys.Stdio.eprintln("bdu: cannot stat '${walked.path}'")
+        }
+        let include_entry = info.0 && parent_included && (!options.one_file_system || info.3 == root_cmeta.dev)
+        let size = if include_entry { measured(info, options.apparent) } else { 0 }
+        let unique_size = size
+        if include_entry && !walked.is_dir && info.6 > 1 {
+            let identity = "${info.3}:${info.4}:${info.5}"
+            if paths_seen.contains(identity.clone()) { unique_size = 0 } else { paths_seen.insert(identity) }
+        }
+        let entry_index = entries.len()
+        entries.push(Entry { path: walked.path.clone(), parent: parent_index, depth: walked.depth.to_u64(), size: unique_size, directory: walked.is_dir, included: include_entry })
+        path_indices.insert(walked.path.clone(), entry_index)
+    }
+    let subtree = Vec.with_capacity(entries.len())
+    for entry in entries { subtree.push(entry.size) }
+    for index in 0..entries.len() {
+        let entry_index = entries.len() - index - 1
+        if entry_index == 0 { continue }
+        let entry = entries[entry_index]
+        subtree[entry.parent] += subtree[entry_index]
+    }
+    let root_total = subtree[0]
+    if !options.summary {
+        for index in 0..entries.len() {
+            let entry_index = entries.len() - index - 1
+            if entry_index == 0 { continue }
+            let entry = entries[entry_index]
+            if !entry.included || !visible(entry.depth, options.depth, entry.directory, options.all) { continue }
+            push_line(mut output, entry.path, subtree[entry_index], entry.depth, entry.directory, options)
+        }
+        push_line(mut output, root, root_total, 0, true, options)
+    }
+    .Some((entries, subtree, root_total, failed))
+}

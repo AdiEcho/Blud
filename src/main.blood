@@ -1,0 +1,28 @@
+namespace bdu
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError } {
+    let options = parse() ?? return 2
+    if options.help {
+        return match (try std.sys.Stdio.write_out(std.bytes.of_str(usage()).view_of())) {
+            .Ok(_) => 0
+            .Err(_) => 1
+        }
+    }
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.tasks.PoolTasks } {
+        let output = std.bytes.Bytes.new()
+        let total = 0u64
+        let failed = false
+        for index in 0..options.roots.len() {
+            let root = options.roots[index].clone()
+            let .Some(scanned) = build_entries(root, options, mut output) else { failed = true; continue }
+            let root_total = scanned.2
+            if scanned.3 { failed = true }
+            total += root_total
+            if options.summary { push_line(mut output, root, root_total, 0, scanned.0[0].directory, options) }
+        }
+        if options.total { push_line(mut output, "total", total, 0, true, options) }
+        std.sys.Stdio.write_out(output.view_of())?
+        if failed { return 1 }
+    }
+    0
+}

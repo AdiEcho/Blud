@@ -1,0 +1,16 @@
+namespace bdu
+
+test "du block units round up partial data" {
+    assert units(0, 1024) == 0
+    assert units(1, 1024) == 1
+    assert units(1024, 1024) == 1
+    assert units(1025, 1024) == 2
+}
+
+test "depth and all options select the expected records" {
+    assert visible(0, 0, true, false)
+    assert !visible(1, 0, true, true)
+    assert visible(1, 1, true, false)
+    assert !visible(1, 1, false, false)
+    assert visible(1, 1, false, true)
+}

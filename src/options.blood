@@ -1,0 +1,102 @@
+namespace bdu
+
+priv struct Options {
+    all: bool = false,
+    apparent: bool = false,
+    summary: bool = false,
+    total: bool = false,
+    one_file_system: bool = false,
+    depth: u64 = std.u64.MAX,
+    unit: u64 = 1024,
+    human: bool = false,
+    si: bool = false,
+    null: bool = false,
+    json: bool = false,
+    roots: Vec<str> = [],
+    help: bool = false,
+}
+
+priv fn number(raw: str, option: str) -> Option<u64> needs { std.sys.Stdio } {
+    try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("bdu: invalid value for $option: '$raw'"); .None }
+        std.Overflow { .. } => { std.sys.Stdio.eprintln("bdu: value too large for $option"); .None }
+    }
+}
+
+priv fn block_size(raw: str) -> Option<u64> needs { std.sys.Stdio } {
+    let text = raw.trim()
+    let multiplier = 1u64
+    let digits = text
+    if text.ends_with("K") || text.ends_with("k") { multiplier = 1024; digits = text[0..text.len() - 1] }
+    else if text.ends_with("M") || text.ends_with("m") { multiplier = 1_048_576; digits = text[0..text.len() - 1] }
+    else if text.ends_with("G") || text.ends_with("g") { multiplier = 1_073_741_824; digits = text[0..text.len() - 1] }
+    else if text.ends_with("B") || text.ends_with("b") { digits = text[0..text.len() - 1] }
+    let .Some(count) = number(digits, "--block-size") else { return .None }
+    if count == 0 || count > std.u64.MAX / multiplier { std.sys.Stdio.eprintln("bdu: block size must be positive"); return .None }
+    .Some(count * multiplier)
+}
+
+priv fn parse() -> Option<Options> needs { std.sys.Env, std.sys.Stdio } {
+    let options = Options {}
+    let index = 0u64
+    let positional = false
+    loop {
+        let .Some(arg) = std.sys.Env.arg(index) else { break }
+        index += 1
+        if positional { options.roots.push(arg.clone()); continue }
+        if arg == "--" { positional = true; continue }
+        if arg == "--help" || arg == "-?" { options.help = true; continue }
+        if arg == "-a" || arg == "--all" { options.all = true; continue }
+        if arg == "-s" || arg == "--summarize" { options.summary = true; continue }
+        if arg == "-c" || arg == "--total" { options.total = true; continue }
+        if arg == "-x" || arg == "--one-file-system" { options.one_file_system = true; continue }
+        if arg == "-0" || arg == "--null" { options.null = true; continue }
+        if arg == "--json" { options.json = true; continue }
+        if arg == "-h" || arg == "--human-readable" { options.human = true; continue }
+        if arg == "--si" { options.human = true; options.si = true; continue }
+        if arg == "-b" || arg == "--bytes" { options.unit = 1; options.apparent = true; continue }
+        if arg == "-k" { options.unit = 1024; continue }
+        if arg == "-m" { options.unit = 1_048_576; continue }
+        if arg == "-g" { options.unit = 1_073_741_824; continue }
+        if arg == "--apparent-size" { options.apparent = true; continue }
+        if arg == "-d" || arg == "--max-depth" {
+            let .Some(raw) = std.sys.Env.arg(index) else { std.sys.Stdio.eprintln("bdu: missing value for $arg"); return .None }
+            index += 1
+            let .Some(depth) = number(raw, arg) else { return .None }
+            options.depth = depth
+            continue
+        }
+        if arg == "-B" || arg == "--block-size" {
+            let .Some(raw) = std.sys.Env.arg(index) else { std.sys.Stdio.eprintln("bdu: missing value for $arg"); return .None }
+            index += 1
+            let .Some(unit) = block_size(raw) else { return .None }
+            options.unit = unit
+            continue
+        }
+        if arg.starts_with("--block-size=") { let .Some(unit) = block_size(arg[13..arg.len()]) else { return .None }; options.unit = unit; continue }
+        if arg.starts_with("--max-depth=") { let .Some(depth) = number(arg[12..arg.len()], "--max-depth") else { return .None }; options.depth = depth; continue }
+        if arg.starts_with("-B") && arg.len() > 2 { let .Some(unit) = block_size(arg[2..arg.len()]) else { return .None }; options.unit = unit; continue }
+        if arg.starts_with("-d") && arg.len() > 2 { let .Some(depth) = number(arg[2..arg.len()], "-d") else { return .None }; options.depth = depth; continue }
+        if arg.starts_with("-") && arg.len() > 1 {
+            let flags = arg[1..arg.len()]
+            for i in 0..flags.len() {
+                let flag = flags[i..i + 1]
+                if flag == "a" { options.all = true } else if flag == "s" { options.summary = true }
+                else if flag == "c" { options.total = true } else if flag == "x" { options.one_file_system = true }
+                else if flag == "h" { options.human = true }
+                else if flag == "0" { options.null = true }
+                else if flag == "b" { options.unit = 1; options.apparent = true } else if flag == "k" { options.unit = 1024 }
+                else if flag == "m" { options.unit = 1_048_576 } else if flag == "g" { options.unit = 1_073_741_824 }
+                else { std.sys.Stdio.eprintln("bdu: unknown option '-$flag'"); return .None }
+            }
+            continue
+        }
+        options.roots.push(arg.clone())
+    }
+    if options.roots.is_empty() { options.roots.push(".") }
+    .Some(options)
+}
+
+priv fn usage() -> str {
+    "bdu - fast, script-friendly disk usage\n\nUsage: bdu [OPTION]... [FILE]...\n\n  -a, --all                 include files as well as directories\n  -s, --summarize           display only totals for arguments\n  -c, --total               display a grand total\n  -d, --max-depth=N         limit displayed depth\n  -B, --block-size=SIZE     scale output by SIZE (K, M and G suffixes)\n  -b, --bytes               show apparent byte counts\n  -k                        use 1024-byte units (default)\n  -m                        use 1 MiB units\n  -g                        use 1 GiB units\n  -h, --human-readable      display human-readable sizes\n      --si                  use powers of 1000 for human-readable sizes\n  -x, --one-file-system     stay on the argument's filesystem\n  -0, --null                terminate records with NUL\n      --apparent-size       show apparent file lengths\n      --json                emit JSON Lines, or NUL-separated JSON with -0\n      --help                show this help\n"
+}
